@@ -1,0 +1,30 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+serviceAccount*.json
+*credentials*.json
+
+# Firebase local cache & logs (for future integration)
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor & IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
