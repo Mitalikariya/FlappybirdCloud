@@ -1,6 +1,8 @@
-# Flappy Arcade — Retro Edition
+# Flappy Arcade — Retro Edition (Cloud Connected)
 
-A retro arcade Flappy Bird-style browser game built with **HTML5 Canvas**, **CSS**, and **vanilla JavaScript** (zero frameworks or external game engines).
+A retro arcade Flappy Bird-style browser game built with **HTML5 Canvas**, **CSS**, **vanilla JavaScript**, and **Firebase** (Anonymous Authentication + Cloud Firestore + Firebase Hosting).
+
+**Live Website:** https://flappybird-fc03c.web.app
 
 ## Features
 
@@ -13,7 +15,8 @@ A retro arcade Flappy Bird-style browser game built with **HTML5 Canvas**, **CSS
   - **Gold**: 50+
   - **Platinum**: 80+
 - **Retro Sound Effects**: Synthesized 8-bit Web Audio API sound effects (flap, score, level-up, crash) with a persistent mute toggle.
-- **Personal Best & Local Leaderboard**: Tracks per-player personal bests and displays the top 10 local runs in a clearly labeled **LOCAL** leaderboard panel.
+- **Shared Global Leaderboard (Real-Time)**: Displays the top 10 players globally from Cloud Firestore using a live `onSnapshot` listener, with `CLOUD` / `OFFLINE` connection status.
+- **Offline Fallback**: If the browser is offline or Firebase is unreachable, gameplay and local personal-best tracking continue seamlessly via `localStorage`.
 
 ## Controls
 
@@ -27,29 +30,54 @@ A retro arcade Flappy Bird-style browser game built with **HTML5 Canvas**, **CSS
 ## Project Architecture
 
 ```text
+.firebaserc          # Firebase project alias (flappybird-fc03c)
+firebase.json        # Firestore rules & public hosting directory configuration
+firestore.rules      # Cloud Firestore security rules for leaderboard/{userId}
 public/
-├── index.html   # Arcade cabinet layout, overlays (Nickname, Start, Game Over), Local Leaderboard
-├── style.css    # Retro pixel-bevel theme, CRT scanlines, responsive layout, medal styles
-└── game.js      # Canvas game loop, physics/collision, Web Audio SFX, LocalScoreStore
+├── index.html       # Arcade cabinet layout, overlays, and Global Leaderboard panel
+├── style.css        # Retro pixel-bevel theme, CRT scanlines, CLOUD/OFFLINE badges
+└── game.js          # Canvas game loop, Web Audio SFX, Firebase Auth & Firestore sync
 ```
 
-### Storage & Future Cloud Integration
+### Cloud Architecture & Data Model
 
-All persistence is currently isolated inside `LocalScoreStore` in `public/game.js`, using browser `localStorage` keys:
+1. **Firebase Anonymous Authentication**:
+   - On startup, `CloudScoreService` signs the player in anonymously (`signInAnonymously`) to obtain a persistent `uid`.
+2. **Cloud Firestore (`leaderboard/{uid}`)**:
+   - Each player has a single document keyed by their authenticated `uid`:
+     - `playerName` (`string`, 1–12 chars)
+     - `bestScore` (`integer`, `>= 0`)
+     - `updatedAt` (`serverTimestamp()`)
+   - **Transactional Best-Score Updates**: On Game Over, `runTransaction` reads the player's existing document and only writes when the new score strictly exceeds `bestScore`.
+   - **Real-Time Top 10**: `onSnapshot` listens to `leaderboard` ordered by `bestScore` descending (`limit(10)`), updating the UI automatically without polling.
+3. **Security Rules (`firestore.rules`)**:
+   - Authenticated users (`request.auth != null`) can read `leaderboard`.
+   - Users can only `create` or `update` their own `leaderboard/{uid}` document.
+   - Enforces exact field names/types, `updatedAt == request.time`, `bestScore > resource.data.bestScore` on updates, and denies all `delete` operations.
+4. **Local Storage (`LocalStore`)**:
+   - Stores `flappy_arcade_nickname_v1`, `flappy_arcade_muted_v1`, and `flappy_arcade_best_by_player_v1` as an offline personal-best fallback.
 
-- `flappy_arcade_nickname_v1`: Active player nickname
-- `flappy_arcade_best_by_player_v1`: JSON map of personal best scores keyed by nickname
-- `flappy_arcade_leaderboard_v1`: Top 10 local runs (`id`, `nickname`, `score`, `level`, `medal`, `timestamp`)
-- `flappy_arcade_muted_v1`: Sound mute preference
+## Running Locally & Deploying
 
-Because all read/write operations go through `LocalScoreStore`, a cloud backend (such as Firebase Firestore) can be integrated later without rewriting the game loop or UI rendering.
+### Local Development
 
-## Running Locally
-
-Serve the `public/` directory with any static HTTP server, for example using Node.js:
+Serve the `public/` directory with any static HTTP server (ES modules require HTTP rather than `file://`):
 
 ```powershell
-npx http-server public -p 8080
+firebase.cmd emulators:start --only hosting
 ```
 
-Then open `http://127.0.0.1:8080` in your browser.
+Or use any static server and open `http://127.0.0.1:8080` in your browser.
+
+### Deploying to Firebase (Spark Plan)
+
+1. Sign in to the Firebase CLI (`firebase.cmd login`) and confirm the project (`flappybird-fc03c` in `.firebaserc`).
+2. Deploy Firestore security rules:
+   ```powershell
+   firebase.cmd deploy --only firestore:rules --project flappybird-fc03c
+   ```
+3. Deploy the static site to Firebase Hosting:
+   ```powershell
+   firebase.cmd deploy --only hosting --project flappybird-fc03c
+   ```
+4. Open the live site at https://flappybird-fc03c.web.app.

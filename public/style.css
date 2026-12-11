@@ -534,7 +534,8 @@ kbd {
   color: var(--text-muted);
 }
 
-.local-badge {
+.local-badge,
+.status-badge {
   background: #0f3a4a;
   color: var(--accent-cyan);
   border: 2px solid var(--accent-cyan);
@@ -542,6 +543,18 @@ kbd {
   font-weight: 700;
   padding: 3px 8px;
   letter-spacing: 1px;
+}
+
+.status-badge.cloud {
+  background: #0a3b2e;
+  color: var(--accent-mint);
+  border-color: var(--accent-mint);
+}
+
+.status-badge.offline {
+  background: #3d1826;
+  color: var(--accent-red);
+  border-color: var(--accent-red);
 }
 
 .leaderboard-list {

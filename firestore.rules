@@ -1,0 +1,33 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /leaderboard/{userId} {
+      function isValidEntry(data) {
+        return data.keys().hasAll(['playerName', 'bestScore', 'updatedAt'])
+          && data.keys().hasOnly(['playerName', 'bestScore', 'updatedAt'])
+          && data.playerName is string
+          && data.playerName.size() >= 1
+          && data.playerName.size() <= 12
+          && data.bestScore is int
+          && data.bestScore >= 0
+          && data.bestScore <= 100000
+          && data.updatedAt == request.time;
+      }
+
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && isValidEntry(request.resource.data);
+      allow update: if request.auth != null
+        && request.auth.uid == userId
+        && isValidEntry(request.resource.data)
+        && request.resource.data.bestScore > resource.data.bestScore;
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

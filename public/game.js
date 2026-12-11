@@ -1,5 +1,40 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js';
+import {
+  getAuth,
+  onAuthStateChanged,
+  signInAnonymously
+} from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js';
+import {
+  collection,
+  doc,
+  getDoc,
+  getFirestore,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp
+} from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js';
+
 (() => {
   'use strict';
+
+  // =========================================================================
+  // Firebase Initialization
+  // =========================================================================
+  const firebaseConfig = {
+    apiKey: 'AIzaSyA7zd9EVMkE8z9PvM5hjNC1WxHlp8sqz04',
+    authDomain: 'flappybird-fc03c.firebaseapp.com',
+    projectId: 'flappybird-fc03c',
+    storageBucket: 'flappybird-fc03c.firebasestorage.app',
+    messagingSenderId: '29735113382',
+    appId: '1:29735113382:web:8b5d48109b116f1d2eda67'
+  };
+
+  const firebaseApp = initializeApp(firebaseConfig);
+  const auth = getAuth(firebaseApp);
+  const db = getFirestore(firebaseApp);
 
   // =========================================================================
   // Constants & Configuration
@@ -30,12 +65,11 @@
   ];
 
   // =========================================================================
-  // Local Storage & Leaderboard Abstraction (swappable for cloud backend later)
+  // Local Storage (Nickname, Mute, Offline Personal Best Fallback)
   // =========================================================================
   const STORAGE_KEYS = {
     nickname: 'flappy_arcade_nickname_v1',
     bestByPlayer: 'flappy_arcade_best_by_player_v1',
-    leaderboard: 'flappy_arcade_leaderboard_v1',
     muted: 'flappy_arcade_muted_v1'
   };
 
@@ -56,11 +90,7 @@
     return 'Top tier achieved!';
   }
 
-  /**
-   * LocalScoreStore encapsulates all persistence in localStorage.
-   * Future cloud integration (e.g., Firebase) can implement these same methods.
-   */
-  const LocalScoreStore = {
+  const LocalStore = {
     getNickname() {
       return (localStorage.getItem(STORAGE_KEYS.nickname) || '').trim();
     },
@@ -94,49 +124,169 @@
       return Number(map[nickname] || 0);
     },
 
-    getLeaderboard() {
+    setPersonalBest(nickname, score) {
+      if (!nickname) return 0;
+      const map = this._readBestMap();
+      const prev = Number(map[nickname] || 0);
+      if (score > prev) {
+        map[nickname] = score;
+        localStorage.setItem(STORAGE_KEYS.bestByPlayer, JSON.stringify(map));
+        return score;
+      }
+      return prev;
+    }
+  };
+
+  // =========================================================================
+  // Cloud Score & Leaderboard Service (Firebase Auth + Firestore)
+  // =========================================================================
+  const CloudScoreService = {
+    uid: null,
+    status: 'OFFLINE',
+    leaderboardEntries: [],
+    unsubscribeLeaderboard: null,
+    onStatusChange: null,
+    onLeaderboardUpdate: null,
+    onUserBestLoaded: null,
+
+    init({ onStatusChange, onLeaderboardUpdate, onUserBestLoaded }) {
+      this.onStatusChange = onStatusChange;
+      this.onLeaderboardUpdate = onLeaderboardUpdate;
+      this.onUserBestLoaded = onUserBestLoaded;
+
+      window.addEventListener('online', () => {
+        if (this.uid) {
+          this._subscribeLeaderboard();
+        } else {
+          this._authenticate();
+        }
+      });
+
+      window.addEventListener('offline', () => {
+        this._setStatus('OFFLINE');
+      });
+
+      onAuthStateChanged(auth, async (user) => {
+        if (!user) return;
+        this.uid = user.uid;
+        this._subscribeLeaderboard();
+        await this._fetchUserBest(user.uid);
+      });
+
+      this._authenticate();
+    },
+
+    async _authenticate() {
+      if (!navigator.onLine) {
+        this._setStatus('OFFLINE');
+        return;
+      }
       try {
-        const raw = localStorage.getItem(STORAGE_KEYS.leaderboard);
-        const list = raw ? JSON.parse(raw) : [];
-        return Array.isArray(list) ? list : [];
-      } catch {
-        return [];
+        await signInAnonymously(auth);
+      } catch (err) {
+        console.warn('Firebase anonymous auth failed, falling back to offline mode:', err);
+        this._setStatus('OFFLINE');
       }
     },
 
-    recordRun(nickname, score, level) {
-      const bestMap = this._readBestMap();
-      const prevBest = Number(bestMap[nickname] || 0);
-      const isNewBest = score > prevBest;
-      const personalBest = isNewBest ? score : prevBest;
-
-      if (isNewBest) {
-        bestMap[nickname] = personalBest;
-        localStorage.setItem(STORAGE_KEYS.bestByPlayer, JSON.stringify(bestMap));
+    _setStatus(nextStatus) {
+      this.status = nextStatus;
+      if (this.onStatusChange) {
+        this.onStatusChange(nextStatus);
       }
-
-      const runId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const entry = {
-        id: runId,
-        nickname,
-        score,
-        level,
-        medal: getMedalForScore(score).id,
-        timestamp: Date.now()
-      };
-
-      const board = this.getLeaderboard();
-      board.push(entry);
-      board.sort((a, b) => (b.score - a.score) || (a.timestamp - b.timestamp));
-      const trimmed = board.slice(0, 10);
-      localStorage.setItem(STORAGE_KEYS.leaderboard, JSON.stringify(trimmed));
-
-      return { personalBest, isNewBest, latestRunId: runId, leaderboard: trimmed };
     },
 
-    clearLeaderboard() {
-      localStorage.removeItem(STORAGE_KEYS.leaderboard);
-      localStorage.removeItem(STORAGE_KEYS.bestByPlayer);
+    async _fetchUserBest(uid) {
+      try {
+        const snap = await getDoc(doc(db, 'leaderboard', uid));
+        if (snap.exists() && this.onUserBestLoaded) {
+          const data = snap.data();
+          this.onUserBestLoaded(Number(data.bestScore || 0));
+        }
+      } catch (err) {
+        console.warn('Could not fetch cloud personal best:', err);
+      }
+    },
+
+    _subscribeLeaderboard() {
+      if (this.unsubscribeLeaderboard) {
+        this.unsubscribeLeaderboard();
+      }
+
+      const leaderboardQuery = query(
+        collection(db, 'leaderboard'),
+        orderBy('bestScore', 'desc'),
+        limit(10)
+      );
+
+      this.unsubscribeLeaderboard = onSnapshot(
+        leaderboardQuery,
+        (snapshot) => {
+          this.leaderboardEntries = snapshot.docs.map((docSnap) => {
+            const data = docSnap.data();
+            return {
+              uid: docSnap.id,
+              playerName: String(data.playerName || 'PLAYER'),
+              bestScore: Number(data.bestScore || 0),
+              updatedAt: data.updatedAt || null
+            };
+          });
+          this._setStatus(navigator.onLine ? 'CLOUD' : 'OFFLINE');
+          if (this.onLeaderboardUpdate) {
+            this.onLeaderboardUpdate(this.leaderboardEntries);
+          }
+        },
+        (err) => {
+          console.warn('Firestore leaderboard listener error:', err);
+          this._setStatus('OFFLINE');
+        }
+      );
+    },
+
+    async recordScore(nickname, score, currentBest) {
+      const localPrev = LocalStore.getPersonalBest(nickname);
+      const bestBeforeRun = Math.max(currentBest, localPrev);
+      const localAfter = LocalStore.setPersonalBest(nickname, score);
+
+      if (!this.uid || !navigator.onLine) {
+        this._setStatus('OFFLINE');
+        return {
+          personalBest: Math.max(bestBeforeRun, localAfter),
+          isNewBest: score > bestBeforeRun
+        };
+      }
+
+      const userRef = doc(db, 'leaderboard', this.uid);
+      try {
+        const cloudBest = await runTransaction(db, async (transaction) => {
+          const snap = await transaction.get(userRef);
+          const existingScore = snap.exists() ? Number(snap.data().bestScore || 0) : -1;
+
+          if (score > existingScore) {
+            transaction.set(userRef, {
+              playerName: nickname,
+              bestScore: score,
+              updatedAt: serverTimestamp()
+            });
+            return score;
+          }
+          return existingScore;
+        });
+
+        this._setStatus('CLOUD');
+        const finalBest = Math.max(bestBeforeRun, cloudBest, localAfter);
+        return {
+          personalBest: finalBest,
+          isNewBest: score > bestBeforeRun
+        };
+      } catch (err) {
+        console.warn('Firestore score transaction failed, retaining local score:', err);
+        this._setStatus('OFFLINE');
+        return {
+          personalBest: Math.max(bestBeforeRun, localAfter),
+          isNewBest: score > bestBeforeRun
+        };
+      }
     }
   };
 
@@ -145,7 +295,7 @@
   // =========================================================================
   const SoundFX = {
     ctx: null,
-    muted: LocalScoreStore.getMuted(),
+    muted: LocalStore.getMuted(),
 
     ensureContext() {
       if (this.muted) return null;
@@ -243,7 +393,8 @@
   const switchPlayerBtn = document.getElementById('switchPlayerBtn');
 
   const leaderboardListEl = document.getElementById('leaderboardList');
-  const clearScoresBtn = document.getElementById('clearScoresBtn');
+  const leaderboardSubtitleEl = document.getElementById('leaderboardSubtitle');
+  const connectionStatusBadgeEl = document.getElementById('connectionStatusBadge');
 
   // =========================================================================
   // Game State
@@ -259,7 +410,6 @@
     state: STATES.NICKNAME,
     nickname: '',
     personalBest: 0,
-    latestRunId: null,
     score: 0,
     level: 1,
     groundOffset: 0,
@@ -294,6 +444,16 @@
     hudBestEl.textContent = String(game.personalBest);
   }
 
+  function updateConnectionUI(status) {
+    const isCloud = status === 'CLOUD';
+    connectionStatusBadgeEl.textContent = isCloud ? 'CLOUD' : 'OFFLINE';
+    connectionStatusBadgeEl.classList.toggle('cloud', isCloud);
+    connectionStatusBadgeEl.classList.toggle('offline', !isCloud);
+    leaderboardSubtitleEl.textContent = isCloud
+      ? 'Top 10 global players (live)'
+      : 'Offline mode — local gameplay active';
+  }
+
   function showOnlyOverlay(targetOverlay) {
     nicknameOverlay.classList.toggle('hidden', targetOverlay !== nicknameOverlay);
     startOverlay.classList.toggle('hidden', targetOverlay !== startOverlay);
@@ -301,22 +461,23 @@
     liveHudEl.classList.toggle('hidden', game.state !== STATES.PLAYING);
   }
 
-  function renderLeaderboard(entries = LocalScoreStore.getLeaderboard()) {
+  function renderLeaderboard(entries = CloudScoreService.leaderboardEntries) {
     leaderboardListEl.innerHTML = '';
 
-    if (entries.length === 0) {
+    if (!entries || entries.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'lb-empty';
-      empty.textContent = 'No local runs yet. Play a round to set the first high score!';
+      empty.textContent = CloudScoreService.status === 'CLOUD'
+        ? 'No global scores yet. Play a round to claim #1!'
+        : 'Leaderboard unavailable offline. Local gameplay & personal best still work!';
       leaderboardListEl.appendChild(empty);
       return;
     }
 
     entries.forEach((entry, index) => {
       const li = document.createElement('li');
-      const isCurrent = entry.nickname === game.nickname;
-      const isLatest = entry.id === game.latestRunId;
-      li.className = `lb-row${isCurrent ? ' is-current-player' : ''}${isLatest ? ' is-latest' : ''}`;
+      const isCurrentUser = CloudScoreService.uid && entry.uid === CloudScoreService.uid;
+      li.className = `lb-row${isCurrentUser ? ' is-current-player' : ''}`;
 
       const rankSpan = document.createElement('span');
       rankSpan.className = 'lb-rank';
@@ -324,16 +485,16 @@
 
       const nameSpan = document.createElement('span');
       nameSpan.className = 'lb-name';
-      nameSpan.textContent = entry.nickname;
+      nameSpan.textContent = entry.playerName;
 
+      const medalTier = getMedalForScore(entry.bestScore);
       const medalSpan = document.createElement('span');
-      const medalId = entry.medal || 'none';
-      medalSpan.className = `lb-medal ${medalId}`;
-      medalSpan.textContent = medalId === 'none' ? '--' : medalId.slice(0, 3).toUpperCase();
+      medalSpan.className = `lb-medal ${medalTier.id}`;
+      medalSpan.textContent = medalTier.id === 'none' ? '--' : medalTier.id.slice(0, 3).toUpperCase();
 
       const scoreSpan = document.createElement('span');
       scoreSpan.className = 'lb-score';
-      scoreSpan.textContent = String(entry.score);
+      scoreSpan.textContent = String(entry.bestScore);
 
       li.append(rankSpan, nameSpan, medalSpan, scoreSpan);
       leaderboardListEl.appendChild(li);
@@ -409,32 +570,35 @@
     SoundFX.flap();
   }
 
-  function triggerGameOver() {
+  async function triggerGameOver() {
     if (game.state === STATES.GAMEOVER) return;
     game.state = STATES.GAMEOVER;
     game.shakeTimer = 0.25;
     game.flashTimer = 0.16;
     SoundFX.hit();
 
-    const result = LocalScoreStore.recordRun(game.nickname, game.score, game.level);
-    game.personalBest = result.personalBest;
-    game.latestRunId = result.latestRunId;
+    const currentScore = game.score;
+    const isLocallyNewBest = currentScore > game.personalBest;
+    const optimisticBest = Math.max(game.personalBest, currentScore);
 
-    updatePlayerHUD();
-    renderLeaderboard(result.leaderboard);
-
-    const medal = getMedalForScore(game.score);
+    const medal = getMedalForScore(currentScore);
     medalBadgeEl.className = `medal-badge ${medal.id}`;
     medalIconEl.textContent = medal.icon;
     medalNameEl.textContent = medal.name;
-    medalHintEl.textContent = getNextMedalHint(game.score);
+    medalHintEl.textContent = getNextMedalHint(currentScore);
 
-    finalScoreEl.textContent = String(game.score);
-    finalBestEl.textContent = String(game.personalBest);
+    finalScoreEl.textContent = String(currentScore);
+    finalBestEl.textContent = String(optimisticBest);
     finalLevelEl.textContent = String(game.level);
-    newBestTagEl.classList.toggle('hidden', !result.isNewBest);
+    newBestTagEl.classList.toggle('hidden', !isLocallyNewBest);
 
     showOnlyOverlay(gameOverOverlay);
+
+    const result = await CloudScoreService.recordScore(game.nickname, currentScore, game.personalBest);
+    game.personalBest = result.personalBest;
+    updatePlayerHUD();
+    finalBestEl.textContent = String(game.personalBest);
+    newBestTagEl.classList.toggle('hidden', !result.isNewBest);
   }
 
   // =========================================================================
@@ -490,7 +654,6 @@
       const pipe = game.pipes[i];
       pipe.x -= speed * dt;
 
-      // Score check
       if (!pipe.scored && pipe.x + PIPE_WIDTH < BIRD_X) {
         pipe.scored = true;
         game.score += 1;
@@ -508,7 +671,6 @@
         }
       }
 
-      // Collision check (circle vs pipe rectangles, with slight 2px forgiveness)
       const hitRadius = BIRD_RADIUS - 2;
       if (BIRD_X + hitRadius > pipe.x && BIRD_X - hitRadius < pipe.x + PIPE_WIDTH) {
         if (game.bird.y - hitRadius < pipe.topHeight || game.bird.y + hitRadius > pipe.bottomY) {
@@ -527,7 +689,6 @@
       spawnPipe(CANVAS_WIDTH + 20);
     }
 
-    // Popups
     for (let i = game.popups.length - 1; i >= 0; i--) {
       const p = game.popups[i];
       p.y -= 36 * dt;
@@ -552,7 +713,6 @@
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, CANVAS_WIDTH, PLAYABLE_HEIGHT);
 
-    // Pixel clouds
     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     for (let i = 0; i < 4; i++) {
       const cx = ((i * 140 - game.cloudOffset + CANVAS_WIDTH * 2) % (CANVAS_WIDTH + 100)) - 60;
@@ -561,7 +721,6 @@
       ctx.fillRect(cx + 10, cy - 10, 30, 12);
     }
 
-    // Distant retro city skyline
     ctx.fillStyle = '#6db8c4';
     const baseLine = PLAYABLE_HEIGHT;
     for (let x = -game.cityOffset; x < CANVAS_WIDTH + 120; x += 60) {
@@ -576,10 +735,8 @@
 
     const drawSegment = (x, y, w, h, isTop) => {
       if (h <= 0) return;
-      // Body
       ctx.fillStyle = '#5dbb36';
       ctx.fillRect(x, y, w, h);
-      // Highlight & shadow bands
       ctx.fillStyle = '#8ee359';
       ctx.fillRect(x + 6, y, 8, h);
       ctx.fillStyle = '#3c8521';
@@ -589,7 +746,6 @@
       ctx.lineWidth = 3;
       ctx.strokeRect(x, y, w, h);
 
-      // Lip cap
       const capY = isTop ? y + h - lipHeight : y;
       ctx.fillStyle = '#6fd145';
       ctx.fillRect(x - lipOverhang, capY, w + lipOverhang * 2, lipHeight);
@@ -606,11 +762,9 @@
     ctx.fillStyle = '#ded895';
     ctx.fillRect(0, PLAYABLE_HEIGHT, CANVAS_WIDTH, GROUND_HEIGHT);
 
-    // Top grass strip
     ctx.fillStyle = '#73bf2e';
     ctx.fillRect(0, PLAYABLE_HEIGHT, CANVAS_WIDTH, 18);
 
-    // Scrolling chevron stripes
     ctx.fillStyle = '#55961b';
     for (let x = -game.groundOffset; x < CANVAS_WIDTH + 24; x += 24) {
       ctx.fillRect(x, PLAYABLE_HEIGHT + 4, 12, 10);
@@ -629,7 +783,6 @@
     ctx.translate(BIRD_X, game.bird.y);
     ctx.rotate(game.bird.rotation);
 
-    // Body
     ctx.fillStyle = '#ffd166';
     ctx.strokeStyle = '#000';
     ctx.lineWidth = 3;
@@ -638,13 +791,11 @@
     ctx.fill();
     ctx.stroke();
 
-    // Belly highlight
     ctx.fillStyle = '#fff1b8';
     ctx.beginPath();
     ctx.ellipse(-2, 4, 9, 5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Animated wing
     const wingY = Math.sin(game.bird.wingPhase) * 3;
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
@@ -652,7 +803,6 @@
     ctx.fill();
     ctx.stroke();
 
-    // Eye
     ctx.fillStyle = '#fff';
     ctx.beginPath();
     ctx.arc(6, -4, 5, 0, Math.PI * 2);
@@ -664,7 +814,6 @@
     ctx.arc(8, -4, 2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Beak
     ctx.fillStyle = '#ef476f';
     ctx.beginPath();
     ctx.moveTo(11, -1);
@@ -734,10 +883,9 @@
       return;
     }
 
-    game.nickname = LocalScoreStore.setNickname(raw);
-    game.personalBest = LocalScoreStore.getPersonalBest(game.nickname);
+    game.nickname = LocalStore.setNickname(raw);
+    game.personalBest = Math.max(game.personalBest, LocalStore.getPersonalBest(game.nickname));
     updatePlayerHUD();
-    renderLeaderboard();
     openReadyScreen();
   });
 
@@ -748,19 +896,10 @@
 
   muteBtn.addEventListener('click', () => {
     SoundFX.muted = !SoundFX.muted;
-    LocalScoreStore.setMuted(SoundFX.muted);
+    LocalStore.setMuted(SoundFX.muted);
     updateMuteUI();
   });
 
-  clearScoresBtn.addEventListener('click', () => {
-    LocalScoreStore.clearLeaderboard();
-    game.personalBest = 0;
-    game.latestRunId = null;
-    updatePlayerHUD();
-    renderLeaderboard([]);
-  });
-
-  // Mouse & touch controls on canvas
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     if (game.state === STATES.READY) {
@@ -770,14 +909,13 @@
     }
   });
 
-  // Keyboard controls
   window.addEventListener('keydown', (e) => {
     const isTyping = document.activeElement === nicknameInput;
     if (isTyping) return;
 
     if (e.code === 'KeyM') {
       SoundFX.muted = !SoundFX.muted;
-      LocalScoreStore.setMuted(SoundFX.muted);
+      LocalStore.setMuted(SoundFX.muted);
       updateMuteUI();
       return;
     }
@@ -804,10 +942,31 @@
   // =========================================================================
   function init() {
     updateMuteUI();
-    game.nickname = LocalScoreStore.getNickname();
-    game.personalBest = LocalScoreStore.getPersonalBest(game.nickname);
+    updateConnectionUI('OFFLINE');
+
+    game.nickname = LocalStore.getNickname();
+    game.personalBest = LocalStore.getPersonalBest(game.nickname);
     updatePlayerHUD();
-    renderLeaderboard();
+    renderLeaderboard([]);
+
+    CloudScoreService.init({
+      onStatusChange: (status) => {
+        updateConnectionUI(status);
+        renderLeaderboard(CloudScoreService.leaderboardEntries);
+      },
+      onLeaderboardUpdate: (entries) => {
+        renderLeaderboard(entries);
+      },
+      onUserBestLoaded: (cloudBest) => {
+        if (cloudBest > game.personalBest) {
+          game.personalBest = cloudBest;
+          if (game.nickname) {
+            LocalStore.setPersonalBest(game.nickname, cloudBest);
+          }
+          updatePlayerHUD();
+        }
+      }
+    });
 
     if (game.nickname) {
       openReadyScreen();

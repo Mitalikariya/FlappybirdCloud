@@ -125,14 +125,14 @@
         </div>
       </section>
 
-      <aside id="leaderboardPanel" class="leaderboard-column" aria-label="Local Leaderboard">
+      <aside id="leaderboardPanel" class="leaderboard-column" aria-label="Global Leaderboard">
         <div class="leaderboard-card">
           <div class="leaderboard-header">
             <div>
               <h2>LEADERBOARD</h2>
-              <p class="leaderboard-sub">Top 10 runs in this browser</p>
+              <p id="leaderboardSubtitle" class="leaderboard-sub">Connecting to global leaderboard...</p>
             </div>
-            <span class="local-badge" title="Stored locally in localStorage">LOCAL</span>
+            <span id="connectionStatusBadge" class="status-badge offline" title="Firebase connection status">OFFLINE</span>
           </div>
 
           <ol id="leaderboardList" class="leaderboard-list">
@@ -147,13 +147,12 @@
               <span class="m-chip gold">50+ Gold</span>
               <span class="m-chip platinum">80+ Plat</span>
             </div>
-            <button id="clearScoresBtn" type="button" class="mini-btn danger-outline">CLEAR LOCAL</button>
           </div>
         </div>
       </aside>
     </main>
   </div>
 
-  <script src="game.js"></script>
+  <script type="module" src="game.js"></script>
 </body>
 </html>
